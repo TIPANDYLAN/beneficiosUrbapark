@@ -2,7 +2,31 @@
 import React, { useState } from 'react';
 import { consultarCupo } from '../../api/postCupo.js';
 import CompanyLogo from '../../components/companyLogo.jsx';
+import { obtenerNombreLocacion } from '../../data/catalogoLocaciones.js';
 import './homePage.css';
+
+function obtenerDescripcionBeneficio(item) {
+  const codigoEmpresa = String(item.codEmpresa ?? item.codConvenio ?? '');
+
+  if (codigoEmpresa === '000004') {
+    return 'Afiliado / Cuenta con el servicio';
+  }
+
+  if (codigoEmpresa === '000002') {
+    return 'Solicita información en Talento Humano';
+  }
+
+  if (codigoEmpresa === '000005') {
+    const nombreLocacion = obtenerNombreLocacion(item.cupo);
+    return nombreLocacion
+      ? `Punto de retiro: ${nombreLocacion}`
+      : 'Punto de retiro no asignado';
+  }
+
+  return item.cupo && Number(item.cupo) > 0
+    ? `Cupo: ${item.cupo}`
+    : 'No tiene cupo disponible';
+}
 
 export default function HomePage() {
   const [cedula, setCedula] = useState('');
@@ -84,13 +108,7 @@ export default function HomePage() {
                 <div className="company-info">
                   <h4 className="company-name">{item.nomEmpresa}</h4>
                   <p className="company-cupo">
-                    {String(item.codEmpresa) === '000004'
-                      ? 'Afiliado / Cuenta con el servicio'
-                      : String(item.codEmpresa) === '000002'
-                        ? 'Solicita información en Talento Humano'
-                        : item.cupo && Number(item.cupo) > 0
-                          ? `Cupo: ${item.cupo}`
-                          : 'No tiene cupo disponible'}
+                    {obtenerDescripcionBeneficio(item)}
                   </p>
                 </div>
               </div>
