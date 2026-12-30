@@ -14,12 +14,40 @@ import DeclaracionConsentimientoSSO from '../templates/declaracionConsentimiento
 import AdendumAcuerdoVoluntades from '../templates/adendumAcuerdoVoluntades';
 import ComposicionRemuneracion from '../templates/composicionRemuneracion';
 import Contrato from '../templates/contrato';
+import ActaUniformes from '../templates/actaUniformes';
+import RenunciaVoluntaria from '../templates/renunciaVoluntaria';
+import DescuentoUniformes from '../templates/descuentoUniformes';
 
 export async function generarPaquetePdfs(objetoEmpleado, idsSeleccionados = [], opciones = { montoBono: 0.00, fechaEmision: '' }, onProgress) {
   const zipMaster = new JSZip();
+  const articulosUniformes = opciones?.articulosUniformes ?? [];
+  const esRecepcion = opciones?.tipoActaUniformes === 'recepcion';
+  const prendasDescuento = esRecepcion ? articulosUniformes.filter(prenda => prenda.estadoRecepcion === 'descuenta') : [];
+  const prendasActa = esRecepcion ? articulosUniformes.filter(prenda => prenda.estadoRecepcion !== 'descuenta') : articulosUniformes;
 
   // Mapeo de IDs (del componente Contratacion.jsx) con las plantillas y nombres de archivo
   const mapaPlantillas = {
+    renunciaVoluntaria: {
+      nombreArchivo: 'Renuncia_Voluntaria.pdf',
+      componente: (
+        <RenunciaVoluntaria
+          empleado={objetoEmpleado}
+          fechaEmision={opciones?.fechaEmision}
+          fechaUltimoDia={opciones?.fechaUltimoDia}
+        />
+      ),
+    },
+    actaUniformes: {
+      nombreArchivo: 'Acta_Uniformes.pdf',
+      componente: (
+        <ActaUniformes
+          empleado={objetoEmpleado}
+          fechaEmision={opciones?.fechaEmision ?? ''}
+          tipoActa={opciones?.tipoActaUniformes}
+          articulos={prendasActa}
+        />
+      ),
+    },
     autorizacionDescuentoSeguro: {
       nombreArchivo: '3.Autorizacion del Descuento de Seguro Médico.pdf',
       componente: <AutorizacionSeguroMedico empleado={objetoEmpleado}
@@ -82,9 +110,23 @@ export async function generarPaquetePdfs(objetoEmpleado, idsSeleccionados = [], 
   };
 
   // Filtrar solo los documentos seleccionados mediante los checkboxes
-  const documentosAProcesar = idsSeleccionados
-    .map((id) => mapaPlantillas[id])
-    .filter(Boolean);
+  const documentosAProcesar = idsSeleccionados.flatMap(id => {
+    if (id !== 'actaUniformes' || prendasDescuento.length === 0) {
+      return mapaPlantillas[id] ? [mapaPlantillas[id]] : [];
+    }
+    const documentosUniformes = prendasActa.length ? [mapaPlantillas.actaUniformes] : [];
+    documentosUniformes.push({
+      nombreArchivo: 'Descuento_Uniformes.pdf',
+      componente: (
+        <DescuentoUniformes
+          empleado={objetoEmpleado}
+          fechaEmision={opciones?.fechaEmision}
+          prendas={prendasDescuento}
+        />
+      ),
+    });
+    return documentosUniformes;
+  });
 
   const total = documentosAProcesar.length;
   if (total === 0) return;

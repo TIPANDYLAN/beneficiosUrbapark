@@ -1,7 +1,10 @@
 // src/pages/Contratacion.jsx
-import React, { useState, useRef, Suspense } from 'react';
+import React, { useEffect, useMemo, useState, useRef, Suspense } from 'react';
 import { useLoaderData, Await } from 'react-router-dom';
+import { getPrendas } from '../../api/getPrendas.js';
 import { generarPaquetePdfs } from '../../utils/generarPdfs.js';
+import ModalPrendas, { cantidadPrendaValida } from './modalPrendas.jsx';
+import { agruparPrendas } from './catalogoPrendas.js';
 import './contratacion.css';
 
 const DOCUMENTOS_DISPONIBLES = [
@@ -15,9 +18,12 @@ const DOCUMENTOS_DISPONIBLES = [
   { id: 'declaracionDatosBiometricos', nombre: 'Declaración Datos Biométricos' },
   { id: 'composicionRemuneracion', nombre: 'Composición de Remuneración' },
   { id: 'contrato', nombre: 'Contrato Individual de Trabajo' },
+  { id: 'actaUniformes', nombre: 'Acta de uniformes' },
+  { id: 'renunciaVoluntaria', nombre: 'Renuncia voluntaria' },
 ];
 
 const hoyFormatted = new Date().toISOString().split('T')[0];
+const prendasCargando = { estado: 'cargando', prendas: [] };
 
 export default function Contratacion() {
   const { empleadosData } = useLoaderData();
@@ -26,27 +32,140 @@ export default function Contratacion() {
   const [generando, setGenerando] = useState(false);
   const [progreso, setProgreso] = useState(0);
   const [montoBono, setMontoBono] = useState('0.00');
-  const [documentosSeleccionados, setDocumentosSeleccionados] = useState([]);
+  const [documentosMarcados, setDocumentosMarcados] = useState([]);
   const [fechaEmision, setFechaEmision] = useState(hoyFormatted);
+  const [fechaUltimoDia, setFechaUltimoDia] = useState('');
+  const [modalPrendasAbierto, setModalPrendasAbierto] = useState(false);
+  const [tipoActaUniformes, setTipoActaUniformes] = useState('entrega');
+  const [consultaPrendas, setConsultaPrendas] = useState(prendasCargando);
+  const [intentoPrendas, setIntentoPrendas] = useState(0);
+  const [prendasSeleccionadas, setPrendasSeleccionadas] = useState(() => new Map());
+  const [condicionesEntrega, setCondicionesEntrega] = useState(() => new Map());
+  const catalogoPrendas = useMemo(() => agruparPrendas(consultaPrendas.prendas ?? []), [consultaPrendas.prendas]);
+  const esDevolucion = tipoActaUniformes === 'recepcion';
+  const gruposPrendas = catalogoPrendas.map(grupo => {
+    const condicionEntrega = condicionesEntrega.get(grupo.idGrupo)
+      ?? ['nueva', 'usada'].find(condicion => grupo.condiciones.has(condicion)) ?? '';
+    return {
+      ...grupo,
+      condicion: esDevolucion ? 'usada' : condicionEntrega,
+      variantes: esDevolucion ? grupo.variantesDevolucion : grupo.condiciones.get(condicionEntrega),
+    };
+  });
+  const gruposPorId = new Map(gruposPrendas.map(grupo => [grupo.idGrupo, grupo]));
+  const prendasParaActa = new Map();
+  for (const [indice, seleccion] of prendasSeleccionadas) {
+    const grupo = gruposPorId.get(indice);
+    if (!grupo) continue;
+    const { nombre, condicion, variantes } = grupo;
+    const variante = variantes.find(({ talla }) => talla.toUpperCase() === seleccion.talla.toUpperCase())
+      ?? (variantes.length === 1 ? variantes[0] : null);
+    prendasParaActa.set(indice, { ...seleccion, nombre, condicion, talla: variante?.talla ?? '', precio: variante?.precio ?? null });
+  }
+  const tienePrendas = prendasParaActa.size > 0;
+  const documentosSeleccionados = documentosMarcados.filter(id => id !== 'actaUniformes' || tienePrendas);
+  const renunciaSeleccionada = documentosSeleccionados.includes('renunciaVoluntaria');
+  const documentosSeleccionables = DOCUMENTOS_DISPONIBLES.filter(({ id }) =>
+    id !== 'renunciaVoluntaria' && (id !== 'actaUniformes' || tienePrendas)
+  );
+  const todosSeleccionados = documentosSeleccionables.every(({ id }) => documentosSeleccionados.includes(id));
+
+  useEffect(() => {
+    const controlador = new AbortController();
+
+    async function precargarPrendas() {
+      // Permitir que React descarte el primer efecto de prueba en StrictMode.
+      await Promise.resolve();
+      if (controlador.signal.aborted) return;
+
+      try {
+        const prendas = await getPrendas({ signal: controlador.signal });
+        if (!controlador.signal.aborted) setConsultaPrendas({ estado: 'lista', prendas });
+      } catch (error) {
+        if (!controlador.signal.aborted) {
+          setConsultaPrendas({ estado: 'error', mensaje: error.message });
+        }
+      }
+    }
+
+    precargarPrendas();
+    return () => controlador.abort();
+  }, [intentoPrendas]);
+
+  const reintentarPrendas = () => {
+    setConsultaPrendas(prendasCargando);
+    setPrendasSeleccionadas(new Map());
+    setCondicionesEntrega(new Map());
+    setIntentoPrendas(valor => valor + 1);
+  };
+
+  const alternarPrenda = indice => {
+    setPrendasSeleccionadas(previas => {
+      const seleccionadas = new Map(previas);
+      const prenda = seleccionadas.get(indice);
+      if (!prenda) {
+        seleccionadas.set(indice, {
+          talla: '',
+          cantidad: '1',
+          estadoRecepcion: 'devuelve',
+        });
+      } else if (esDevolucion && prenda.estadoRecepcion === 'devuelve') {
+        seleccionadas.set(indice, { ...prenda, estadoRecepcion: 'descuenta' });
+      } else {
+        seleccionadas.delete(indice);
+      }
+      return seleccionadas;
+    });
+  };
+
+  const cambiarCondicionPrenda = (indice, condicion) => {
+    if (gruposPorId.get(indice)?.condiciones.has(condicion)) {
+      setCondicionesEntrega(previas => new Map(previas).set(indice, condicion));
+    }
+  };
+
+  const cambiarTallaPrenda = (indice, talla) => {
+    setPrendasSeleccionadas(previas => {
+      const prenda = previas.get(indice);
+      if (!prenda) return previas;
+      return new Map(previas).set(indice, { ...prenda, talla });
+    });
+  };
+
+  const cambiarCantidadPrenda = (indice, cantidad) => {
+    setPrendasSeleccionadas(previas => {
+      if (!previas.has(indice)) return previas;
+      const seleccionadas = new Map(previas);
+      seleccionadas.set(indice, { ...previas.get(indice), cantidad });
+      return seleccionadas;
+    });
+  };
 
   const handleToggleDocumento = (id) => {
-    setDocumentosSeleccionados((prev) =>
+    setDocumentosMarcados((prev) =>
       prev.includes(id) ? prev.filter((docId) => docId !== id) : [...prev, id]
     );
   };
 
   const handleToggleTodos = () => {
-    if (documentosSeleccionados.length === DOCUMENTOS_DISPONIBLES.length) {
-      setDocumentosSeleccionados([]);
-    } else {
-      setDocumentosSeleccionados(DOCUMENTOS_DISPONIBLES.map((doc) => doc.id));
+    if (todosSeleccionados) {
+      setDocumentosMarcados([]);
+      return;
     }
+    const seleccion = documentosSeleccionables.map(({ id }) => id);
+    if (renunciaSeleccionada) seleccion.push('renunciaVoluntaria');
+    setDocumentosMarcados(seleccion);
+  };
+
+  const abrirModalPrendas = () => {
+    setDocumentosMarcados(prev => prev.includes('actaUniformes') ? prev : [...prev, 'actaUniformes']);
+    setModalPrendasAbierto(true);
   };
 
   const isDraggingBono = useRef(false);
 
   const handleCardClick = (e, docId) => {
-    if (isDraggingBono.current || e.target.closest('.campo-bono-inline input')) {
+    if (isDraggingBono.current || e.target.closest('.campo-bono-inline input, .campo-renuncia-inline input')) {
       isDraggingBono.current = false;
       return;
     }
@@ -55,10 +174,18 @@ export default function Contratacion() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!objetoEmpleado) return;
+    if (!objetoEmpleado || (renunciaSeleccionada && !fechaUltimoDia)) return;
 
     if (documentosSeleccionados.length === 0) {
       alert('Por favor, selecciona al menos un documento para generar.');
+      return;
+    }
+
+    const articulos = documentosSeleccionados.includes('actaUniformes')
+      ? [...prendasParaActa.values()]
+      : [];
+    if (articulos.some(({ cantidad, talla }) => !cantidadPrendaValida(cantidad) || !talla)) {
+      setModalPrendasAbierto(true);
       return;
     }
 
@@ -69,7 +196,13 @@ export default function Contratacion() {
       await generarPaquetePdfs(
         objetoEmpleado,
         documentosSeleccionados,
-        { montoBono: parseFloat(montoBono) || 0, fechaEmision: fechaEmision  },
+        {
+          montoBono: parseFloat(montoBono) || 0,
+          fechaEmision,
+          fechaUltimoDia,
+          tipoActaUniformes,
+          articulosUniformes: articulos.map(prenda => ({ ...prenda, cantidad: Number(prenda.cantidad) })),
+        },
         (porcentaje) => {
           setProgreso(porcentaje);
         }
@@ -81,9 +214,6 @@ export default function Contratacion() {
       setGenerando(false);
     }
   };
-
-  const todosSeleccionados =
-    documentosSeleccionados.length === DOCUMENTOS_DISPONIBLES.length;
 
   return (
     <div className="pagina-contratacion">
@@ -210,7 +340,27 @@ export default function Contratacion() {
             {DOCUMENTOS_DISPONIBLES.map((doc) => {
               const estaSeleccionado = documentosSeleccionados.includes(doc.id);
               const esComposicion = doc.id === 'composicionRemuneracion';
-              const ocupaDosColumnas = esComposicion && estaSeleccionado;
+              const esRenuncia = doc.id === 'renunciaVoluntaria';
+              const ocupaDosColumnas = estaSeleccionado && (esComposicion || esRenuncia);
+
+              if (doc.id === 'actaUniformes') {
+                return (
+                  <div key={doc.id} className="wrapper-documento">
+                    <div className="checklist-box tarjeta-acta-uniformes">
+                      <input
+                        type="checkbox"
+                        aria-label="Incluir acta de uniformes"
+                        checked={estaSeleccionado}
+                        disabled={generando}
+                        onChange={e => e.target.checked ? abrirModalPrendas() : handleToggleDocumento(doc.id)}
+                      />
+                      <button type="button" aria-haspopup="dialog" disabled={generando} onClick={abrirModalPrendas}>
+                        {doc.nombre}
+                      </button>
+                    </div>
+                  </div>
+                );
+              }
 
               return (
                 <div
@@ -257,6 +407,21 @@ export default function Contratacion() {
                         />
                       </div>
                     )}
+                    {esRenuncia && estaSeleccionado && (
+                      <div className="campo-renuncia-inline">
+                        <span id="etiqueta-fecha-ultimo-dia">Último día efectivo de trabajo</span>
+                        <input
+                          id="fecha-ultimo-dia"
+                          aria-labelledby="etiqueta-fecha-ultimo-dia"
+                          className="fecha-input"
+                          type="date"
+                          value={fechaUltimoDia}
+                          onChange={event => setFechaUltimoDia(event.target.value)}
+                          disabled={generando}
+                          required
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
               );
@@ -274,6 +439,21 @@ export default function Contratacion() {
             : `Generar documentación (${documentosSeleccionados.length})`}
         </button>
       </form>
+      {modalPrendasAbierto && (
+        <ModalPrendas
+          consulta={consultaPrendas}
+          grupos={gruposPrendas}
+          tipoActa={tipoActaUniformes}
+          onTipoActa={setTipoActaUniformes}
+          seleccionadas={prendasParaActa}
+          onTogglePrenda={alternarPrenda}
+          onCondicion={cambiarCondicionPrenda}
+          onTalla={cambiarTallaPrenda}
+          onCantidad={cambiarCantidadPrenda}
+          onRetry={reintentarPrendas}
+          onClose={() => setModalPrendasAbierto(false)}
+        />
+      )}
     </div>
   );
 }
