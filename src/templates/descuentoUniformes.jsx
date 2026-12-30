@@ -33,7 +33,7 @@ export default function DescuentoUniformes({ empleado, fechaEmision, prendas, lo
       logo={logo}
       recuadro={(
         <>
-          <ParrafoActaUniformes>El/la trabajador(a) reconoce que mantiene un valor pendiente por concepto de: <Text style={negrita}>Descuentos Varios</Text></ParrafoActaUniformes>
+          <ParrafoActaUniformes>El/la trabajador(a) reconoce que mantiene un valor pendiente por concepto de: <Text style={negrita}>Descuento de Uniformes</Text></ParrafoActaUniformes>
           <ParrafoActaUniformes>
             El valor total a descontar asciende a <Text style={negrita}>{total === null ? 'un importe pendiente de confirmar' : `USD $ ${moneda.format(total / 100)}`}</Text>
           </ParrafoActaUniformes>
